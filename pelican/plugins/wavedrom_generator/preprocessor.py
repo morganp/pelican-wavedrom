@@ -58,18 +58,25 @@ def _render_or_cached(json_content):
     if os.path.exists(svg_path):
         return _img_ref(filename)
 
+    # Render beside the cache and move into place on success, so a failed or
+    # killed renderer never leaves a partial SVG that later builds would reuse.
+    part_path = f'{svg_path[:-4]}.{os.getpid()}.part.svg'
     tmp_path = None
     try:
         with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:
             f.write(json_content)
             tmp_path = f.name
         r = subprocess.run(
-            [cli, '-i', tmp_path, '-s', svg_path],
+            [cli, '-i', tmp_path, '-s', part_path],
             capture_output=True, text=True, timeout=30
         )
         if r.returncode != 0:
             logger.warning('wavedrom: CLI failed: %s', r.stderr.strip())
             return _fallback(json_content)
+        if not os.path.exists(part_path):
+            logger.warning('wavedrom: renderer wrote no output for %s', filename)
+            return _fallback(json_content)
+        os.replace(part_path, svg_path)
         logger.info('wavedrom: rendered %s', filename)
         return _img_ref(filename)
     except FileNotFoundError:
@@ -79,6 +86,8 @@ def _render_or_cached(json_content):
         logger.warning('wavedrom: timed out')
         return _fallback(json_content)
     finally:
+        if os.path.exists(part_path):
+            os.unlink(part_path)
         if tmp_path:
             try: os.unlink(tmp_path)
             except OSError: pass
